@@ -61,27 +61,38 @@ function VolumeChart({ data, win, setWin }) {
           </Tabs>} />
       <CardContent>
         {rows.length === 0 ? <Empty icon={Activity} title="Chưa có giao dịch trong khoảng này">Chạy simulator để xem lưu lượng trực tiếp.</Empty> : (
-          <div className="h-[260px]">
-            <ResponsiveContainer>
-              <AreaChart data={rows} margin={{ left: -18, right: 6, top: 8 }}>
-                <defs>{ROUTES.map((r) => (
-                  <linearGradient key={r} id={`g-${r}`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={sevColor(r)} stopOpacity={0.45} /><stop offset="100%" stopColor={sevColor(r)} stopOpacity={0.02} />
-                  </linearGradient>))}</defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
-                <XAxis dataKey="ts" tickFormatter={label} tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }} axisLine={false} tickLine={false} minTickGap={24} />
-                <YAxis tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }} axisLine={false} tickLine={false} allowDecimals={false} />
-                <Tooltip {...tooltipStyle} labelFormatter={label} />
-                {[...ROUTES].reverse().map((r) => (
-                  <Area key={r} type="monotone" dataKey={r} stackId="1" stroke={sevColor(r)} fill={`url(#g-${r})`} strokeWidth={1.5} />
-                ))}
-              </AreaChart>
-            </ResponsiveContainer>
+          // Mỗi level một biểu đồ riêng với trục Y riêng: LOW chiếm ~99% lưu lượng nên
+          // nếu chồng chung một trục thì HIGH/MEDIUM/UNSCORED bị ép dính vào nhau.
+          <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+            {ROUTES.map((r) => {
+              const sum = rows.reduce((s, x) => s + (x[r] || 0), 0);
+              return (
+                <div key={r} className="min-w-0">
+                  <div className="mb-1 flex items-center justify-between text-xs">
+                    <span className="flex items-center gap-1.5 font-medium"><span className="size-2 rounded-full" style={{ background: sevColor(r) }} />{r}</span>
+                    <span className="text-muted-foreground tabular">{num(sum)} GD</span>
+                  </div>
+                  <div className="h-[110px]">
+                    <ResponsiveContainer>
+                      <AreaChart data={rows} syncId="volume" margin={{ left: -22, right: 6, top: 6, bottom: 0 }}>
+                        <defs>
+                          <linearGradient id={`g-${r}`} x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor={sevColor(r)} stopOpacity={0.45} /><stop offset="100%" stopColor={sevColor(r)} stopOpacity={0.02} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+                        <XAxis dataKey="ts" tickFormatter={label} tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} axisLine={false} tickLine={false} minTickGap={32} />
+                        <YAxis tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} axisLine={false} tickLine={false} allowDecimals={false} domain={[0, (max) => Math.max(1, max)]} width={48} />
+                        <Tooltip {...tooltipStyle} labelFormatter={label} formatter={(v) => [num(v), r]} />
+                        <Area type="monotone" dataKey={r} stroke={sevColor(r)} fill={`url(#g-${r})`} strokeWidth={1.5} isAnimationActive={false} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
-        <div className="mt-2 flex flex-wrap gap-4 text-xs text-muted-foreground">
-          {ROUTES.map((r) => <span key={r} className="flex items-center gap-1.5"><span className="size-2 rounded-full" style={{ background: sevColor(r) }} />{r}</span>)}
-        </div>
       </CardContent>
     </Card>
   );

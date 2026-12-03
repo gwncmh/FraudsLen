@@ -18,6 +18,7 @@ giống nguồn thật phát theo từng tài khoản; API còn khóa theo thẻ
 from __future__ import annotations
 
 import argparse
+import hashlib
 import heapq
 import json
 import random
@@ -27,6 +28,7 @@ import zlib
 from collections import Counter
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import httpx
 import numpy as np
@@ -41,6 +43,23 @@ FAULTS = ["missing_field", "bad_amt", "negative_amt", "bad_time", "bool_amt", "b
 # lỗi không được phép thành LOW; "duplicate" là giao dịch hợp lệ gửi lại nên được trả đúng luồng cũ
 FAIL_SAFE_FAULTS = set(FAULTS) - {"duplicate"}
 LABEL_THREADS = 4
+_DATA_VERSIONS: dict[tuple[str, int, int], str] = {}
+
+
+def data_version_of(csv: str) -> str:
+    """Phiên bản dữ liệu nguồn (FR-08): tên file + 12 ký tự đầu SHA-256 nội dung, vd. "fraudTest.csv@3f2a9c1b7d4e".
+    Gửi kèm mỗi giao dịch qua header X-Data-Version để truy vết được giao dịch đến từ bản dữ liệu nào.
+    Băm cả file (vài trăm MB, ~1 s) một lần, cache theo kích thước + mtime."""
+    p = Path(csv)
+    st = p.stat()
+    k = (str(p.resolve()), st.st_size, st.st_mtime_ns)
+    if k not in _DATA_VERSIONS:
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        _DATA_VERSIONS[k] = f"{p.name}@{h.hexdigest()[:12]}"
+    return _DATA_VERSIONS[k]
 
 
 def epoch_s(s: pd.Series) -> np.ndarray:
@@ -165,7 +184,8 @@ def replay(opts: dict, progress=None, should_stop=None, progress_every_s: float 
     sent_rows: list[dict] = []
     threads = max(1, int(a["threads"]))
     client = httpx.Client(timeout=10.0, limits=httpx.Limits(max_connections=threads + LABEL_THREADS + 2))
-    headers = {"X-API-Key": key}
+    data_version = data_version_of(a["csv"])
+    headers = {"X-API-Key": key, "X-Data-Version": data_version}
     api = a["api"].rstrip("/")
     # Giới hạn số giao dịch đang chờ gửi. Không có giới hạn thì khi --tps 0 (hoặc tps vượt sức API) cả file nằm sẵn trong
     # hàng đợi: các luồng gửi lệch nhau nhiều ngày thời gian giao dịch (API đánh STALE oan) và nút Dừng không còn tác dụng.
@@ -265,6 +285,7 @@ def replay(opts: dict, progress=None, should_stop=None, progress_every_s: float 
     rep["labels"] = {"sent": stats.labels_sent, "failed": stats.labels_failed, "carried_in": labels_carried,
                      "pending": 0 if a["no_labels"] else labels_carried + n_sent - stats.labels_sent - stats.labels_failed}
     rep["next_offset"] = int(a["offset"]) + n_sent
+    rep["data_version"] = data_version
     return rep
 
 

@@ -1,4 +1,4 @@
-# Playbook điều tra gian lận thẻ (bản nháp của nhóm, kb_version: draft-0)
+# Playbook điều tra gian lận thẻ (bản nháp của nhóm, kb_version: draft-1)
 
 > Bản nháp để chạy thử. Khi có Common Investigation Playbook chính thức của môn học, thay file này
 > (giữ định dạng `## PB-xx Tiêu đề`) và đổi KB_VERSION trong .env.
@@ -50,6 +50,7 @@
 ## PB-10 Đóng hồ sơ
 - Chỉ đóng hồ sơ khi đã có nhận định của chuyên viên kèm căn cứ.
 - Phân biệt rõ đóng do xác nhận gian lận và đóng do giao dịch hợp lệ.
+- Khi đã điều tra mà vẫn không đủ bằng chứng cho kết luận nào, đóng "không đủ bằng chứng" theo PB-15, không chọn đại một bên.
 - Hệ thống không được tự đóng hồ sơ.
 
 ## PB-11 Hồ sơ không chấm được điểm
@@ -69,3 +70,10 @@
 ## PB-14 Nhiều tín hiệu cùng lúc
 - Khi có từ ba tín hiệu trở lên (số tiền bất thường, giờ khuya, merchant mới, nhiều giao dịch ngắn hạn), ưu tiên xử lý hồ sơ trước.
 - Kiểm tra xem các giao dịch khác của thẻ trong cùng ngày có cùng dấu hiệu không.
+
+## PB-15 Không đủ bằng chứng để kết luận
+- Áp dụng cho giao dịch có dữ liệu hợp lệ, đã điều tra theo các bước liên quan nhưng không xác nhận được là gian lận hay hợp lệ (ví dụ chưa liên hệ được chủ thẻ, tín hiệu nghi ngờ yếu hoặc mâu thuẫn nhau).
+- Điểm rủi ro cao hay thấp đều không phải bằng chứng; không chọn đại "gian lận" hoặc "hợp lệ" chỉ để đóng hồ sơ.
+- Ghi rõ đã kiểm tra những gì, còn thiếu thông tin gì và vì sao không kết luận được, rồi đóng "không đủ bằng chứng".
+- Nếu số tiền lớn hoặc nhiều thẻ có cùng dấu hiệu, chuyển cấp cho Risk Lead theo PB-09 thay vì tự đóng.
+- Payload lỗi (hồ sơ UNSCORED do dữ liệu lỗi) không thuộc mục này: đóng "lỗi dữ liệu" theo PB-11.

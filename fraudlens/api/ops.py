@@ -441,7 +441,7 @@ def op_trace(trans_num: str, user: User = Depends(current_user)):
     require_role(user, "risk_lead", "admin")
     with tx() as conn:
         t = conn.execute("SELECT id, trans_num, event_ts, card_last4, merchant, category, amt, state, status, "
-                         "validation_errors, received_at FROM transactions WHERE trans_num = %s", (trans_num,)).fetchone()
+                         "validation_errors, data_version, received_at FROM transactions WHERE trans_num = %s", (trans_num,)).fetchone()
         if not t:
             raise HTTPException(404, "không có giao dịch")
         out = {"transaction": t,

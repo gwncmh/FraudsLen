@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  ArrowUpRight, BadgeCheck, BrainCircuit, ChevronDown, ClipboardCheck, CreditCard, FileClock, FileWarning, Gauge, History, Inbox,
+  ArrowUpRight, BadgeCheck, BrainCircuit, ChevronDown, CircleHelp, ClipboardCheck, CreditCard, FileClock, FileWarning, Gauge, History, Inbox,
   Loader2, MessageSquarePlus, RefreshCw, Search, ShieldX, ThumbsDown, ThumbsUp, TriangleAlert,
 } from "lucide-react";
 import { api } from "@/api";
@@ -11,6 +11,7 @@ import { Card } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, DataList, Empty, Skeleton } from "@/components/ui/misc";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/toast";
 import {
   CaseStatusBadge, FactorList, PageHeader, RiskGauge, RiskScoreBar, SeverityBadge, SeverityRail,
@@ -28,7 +29,7 @@ const VIEWS = {
 };
 const ACTION_LABELS = {
   NOTE: "Ghi nhận định", INVESTIGATE: "Điều tra thêm", ESCALATE: "Chuyển cấp", CLOSE_FRAUD: "Đóng: gian lận",
-  CLOSE_LEGIT: "Đóng: hợp lệ", CLOSE_INVALID: "Đóng: lỗi dữ liệu", REGENERATE_BRIEF: "Soạn lại brief", BRIEF_USEFUL: "Brief hữu ích", BRIEF_NOT_USEFUL: "Brief không hữu ích",
+  CLOSE_LEGIT: "Đóng: hợp lệ", CLOSE_INVALID: "Đóng: lỗi dữ liệu", CLOSE_INCONCLUSIVE: "Đóng: không đủ bằng chứng", CLOSE_RESCORED: "Đóng: chấm lại ra LOW", REGENERATE_BRIEF: "Soạn lại brief", BRIEF_USEFUL: "Brief hữu ích", BRIEF_NOT_USEFUL: "Brief không hữu ích",
 };
 
 // ------------------------------------------------------------------ hàng đợi
@@ -211,6 +212,7 @@ function CaseDetail({ id, user, onChanged, onNext }) {
                 ["Trạng thái chấm", `${c.score_status}${c.score_error ? ` (${c.score_error})` : ""}`],
                 ["Ngưỡng", `MEDIUM ≥ ${num(c.t_medium, 5)} · HIGH ≥ ${num(c.t_high, 5)}`],
                 ["Model / config", <span key="m" className="font-mono text-xs">{c.model_version || "–"} · {c.config_version || "–"}</span>],
+                ["Phiên bản dữ liệu", <span key="dv" className="font-mono text-xs">{c.data_version || "–"}</span>],
                 c.validation_errors?.length ? ["Lỗi dữ liệu", <span key="v" className="flex flex-wrap gap-1">{c.validation_errors.map((e) => <Badge key={e} variant="UNSCORED">{e}</Badge>)}</span>] : null,
               ]} />
               <FactorList factors={d.factors ?? d.brief?.factors} />
@@ -242,9 +244,14 @@ function CaseDetail({ id, user, onChanged, onNext }) {
                     {busy === "CLOSE_LEGIT" ? <Loader2 className="animate-spin" /> : <BadgeCheck />}Hợp lệ
                   </Button>
                 </div>
-                {c.txn_status === "INVALID" && (
+                {c.txn_status === "INVALID" ? (
                   <Button variant="secondary" className="w-full" disabled={!note.trim() || leadOnly || !!busy} onClick={() => act("CLOSE_INVALID", true)}>
                     {busy === "CLOSE_INVALID" ? <Loader2 className="animate-spin" /> : <FileWarning />}Lỗi dữ liệu – không kết luận được
+                  </Button>
+                ) : (
+                  <Button variant="secondary" className="w-full" disabled={!note.trim() || leadOnly || !!busy} onClick={() => act("CLOSE_INCONCLUSIVE", true)}
+                    title="Đã điều tra nhưng không đủ bằng chứng để kết luận gian lận hay hợp lệ (PB-15)">
+                    {busy === "CLOSE_INCONCLUSIVE" ? <Loader2 className="animate-spin" /> : <CircleHelp />}Không đủ bằng chứng để kết luận
                   </Button>
                 )}
                 <div className="grid grid-cols-2 gap-2">
@@ -279,6 +286,54 @@ function CaseDetail({ id, user, onChanged, onNext }) {
   );
 }
 
+// Risk Lead: đóng một lần mọi hồ sơ đang mở của payload lỗi (vd. lỗi do simulator tiêm vào) thành CLOSED_INVALID
+function BulkCloseInvalid({ onDone }) {
+  const [open, setOpen] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const [note, setNote] = useState("Payload lỗi (dữ liệu kiểm thử) – không có dữ liệu để kết luận");
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+
+  const show = (v) => {
+    setOpen(v);
+    if (v) { setPreview(null); api.bulkCloseInvalid("", true).then(setPreview).catch((e) => { toast(e.message, "error"); setOpen(false); }); }
+  };
+  const run = async () => {
+    setBusy(true);
+    try {
+      const r = await api.bulkCloseInvalid(note, false);
+      toast(`Đã đóng ${num(r.closed)} hồ sơ dữ liệu lỗi${r.more ? " – còn nữa, chạy lại để đóng tiếp" : ""}`);
+      setOpen(false);
+      onDone();
+    } catch (e) { toast(e.message, "error"); } finally { setBusy(false); }
+  };
+
+  return (
+    <Sheet open={open} onOpenChange={show}>
+      <Button variant="outline" size="sm" onClick={() => show(true)}><FileWarning />Đóng hàng loạt dữ liệu lỗi</Button>
+      <SheetContent side="center">
+        <SheetHeader>
+          <SheetTitle>Đóng hàng loạt hồ sơ dữ liệu lỗi</SheetTitle>
+          <SheetDescription>Đóng mọi hồ sơ đang mở của giao dịch có payload lỗi (INVALID) thành "Đóng: dữ liệu lỗi". Hồ sơ UNSCORED do scorer lỗi không bị ảnh hưởng. Mỗi hồ sơ được ghi thao tác và audit riêng.</SheetDescription>
+        </SheetHeader>
+        {!preview ? <Skeleton className="h-24" /> : preview.count === 0 ? <Alert title="Không còn hồ sơ dữ liệu lỗi nào đang mở" /> : (
+          <>
+            <div className="rounded-lg border p-3 text-sm">
+              <p className="mb-2 font-medium"><span className="tabular">{num(preview.count)}</span> hồ sơ sẽ được đóng</p>
+              <div className="flex flex-wrap gap-1.5">{preview.by_error.slice(0, 12).map((r) => <Badge key={r.error} variant="UNSCORED">{r.error}: {num(r.n)}</Badge>)}</div>
+            </div>
+            <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="Nhận định (bắt buộc)" />
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setOpen(false)}>Hủy</Button>
+              <Button variant="destructive" disabled={busy || !note.trim()} onClick={run}>{busy && <Loader2 className="animate-spin" />}Đóng {num(preview.count)} hồ sơ</Button>
+            </div>
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
 export default function Review({ user, caseId }) {
   const [view, setView] = useState("open");
   const [items, setItems] = useState(null);
@@ -304,6 +359,7 @@ export default function Review({ user, caseId }) {
   return (
     <>
       <PageHeader title="Xử lý thủ công" description="Review hồ sơ theo thứ tự HIGH → MEDIUM → UNSCORED, trong mỗi mức theo điểm rồi số tiền.">
+        {can(user, "risk_lead") && <BulkCloseInvalid onDone={reload} />}
         <Button variant="outline" size="sm" onClick={reload}><RefreshCw />Làm mới</Button>
       </PageHeader>
       <div className="grid gap-4 lg:grid-cols-[360px_1fr]">

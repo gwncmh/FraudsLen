@@ -28,6 +28,11 @@ VALID_ERR = Counter("api_validation_errors_total", "Lỗi kiểm tra dữ liệu
 DUP_CONFLICT = Counter("api_duplicate_conflicts_total", "Gửi lại mã giao dịch đã có nhưng dữ liệu hỏng hoặc khác bản gốc")
 # Trường so khớp khi một mã giao dịch được gửi lại (sau khi tối thiểu hóa: card_hash thay số thẻ)
 DUP_FIELDS = ("event_ts", "card_hash", "amt", "merchant", "category")
+# Trường nhãn không bao giờ được đi kèm giao dịch cần chấm (SRS 9.1): nguồn gửi nhãn chung payload là lỗi tích hợp có thể
+# làm lộ nhãn -> từ chối cả request (HTTP 422), không ghi gì, thay vì lặng lẽ bỏ trường đó đi. Nhãn đi qua /v1/labels.
+FORBIDDEN_FIELDS = frozenset({"is_fraud"})
+LABEL_REJECTED = Counter("api_label_in_payload_total", "Request bị từ chối vì payload giao dịch chứa trường nhãn")
+DATA_VERSION_MAX = 64
 LOCK_WAIT = Histogram("api_card_lock_wait_seconds", "Thời gian chờ khóa theo thẻ",
                       buckets=(0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5))
 
@@ -77,8 +82,14 @@ class FastLane:
         return {"trans_num": old["trans_num"], "status": "DUPLICATE_CONFLICT", "route": UNSCORED, "score": None,
                 "errors": errors, "duplicate": True, "case_id": None, "original": original}
 
-    def process(self, raw: dict) -> dict:
+    def process(self, raw: dict, data_version: str | None = None) -> dict:
         t0 = time.perf_counter()
+        bad = sorted(FORBIDDEN_FIELDS & set(raw)) if isinstance(raw, dict) else []
+        if bad:
+            LABEL_REJECTED.inc()
+            raise HTTPException(422, {"error": "FORBIDDEN_FIELD", "fields": bad,
+                                      "message": "payload giao dịch không được chứa nhãn; gửi nhãn qua /v1/labels"})
+        dv = clean_data_version(data_version)
         tn = raw.get("trans_num") if isinstance(raw, dict) else None
         tn = tn.strip() if isinstance(tn, str) and 0 < len(tn.strip()) <= 64 else None
         if tn:
@@ -113,7 +124,7 @@ class FastLane:
                 else:
                     sc = self.scorer.score(feats, self.rc["model_version"])
         try:
-            return self._finish(raw, tn, errors, m, feats, sc, t0)
+            return self._finish(raw, tn, errors, m, feats, sc, t0, dv)
         finally:
             if lock is not None:
                 try:
@@ -121,7 +132,7 @@ class FastLane:
                 except Exception:  # noqa: BLE001 – khóa đã hết hạn: TTL đã nhả, không cần làm gì
                     pass
 
-    def _finish(self, raw, tn, errors, m, feats, sc, t0) -> dict:
+    def _finish(self, raw, tn, errors, m, feats, sc, t0, dv: str) -> dict:
         t_med = self.rc["t_medium"] if self.rc else 1.0
         t_high = self.rc["t_high"] if self.rc else 1.0
         rt = route(sc["status"], sc.get("score"), t_med, t_high)
@@ -130,7 +141,7 @@ class FastLane:
 
         try:
             with tx() as conn:
-                txn_id = self._write(conn, raw, tn, errors, m, feats, sc, rt, t_med, t_high, lat_ms)
+                txn_id = self._write(conn, raw, tn, errors, m, feats, sc, rt, t_med, t_high, lat_ms, dv)
                 case_id = None
                 if rt in CASE_ROUTES:
                     case_id = conn.execute(
@@ -165,17 +176,20 @@ class FastLane:
                 "case_id": case_id, "duplicate": False, "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
                 "routing_latency_ms": lat_ms}
 
-    def _write(self, conn, raw, tn, errors, m, feats, sc, rt, t_med, t_high, lat_ms=None) -> int:
+    def _write(self, conn, raw, tn, errors, m, feats, sc, rt, t_med, t_high, lat_ms=None, dv=None) -> int:
         if m is None:  # payload lỗi: không lưu dữ liệu thô (có thể chứa thông tin cá nhân), chỉ lưu mã lỗi
             txn_id = conn.execute(
-                "INSERT INTO transactions (trans_num, status, validation_errors) VALUES (%s,'INVALID',%s) RETURNING id",
-                (tn, J({"errors": errors, "fields": sorted(map(str, raw.keys())) if isinstance(raw, dict) else []}))).fetchone()["id"]
+                "INSERT INTO transactions (trans_num, status, validation_errors, data_version) VALUES (%s,'INVALID',%s,%s) "
+                "RETURNING id",
+                (tn, J({"errors": errors, "fields": sorted(map(str, raw.keys())) if isinstance(raw, dict) else []}),
+                 dv)).fetchone()["id"]
         else:
             txn_id = conn.execute(
                 "INSERT INTO transactions (trans_num, event_ts, card_hash, card_last4, merchant, category, amt, city_pop, "
-                "state, age, distance_km, status) VALUES (%(trans_num)s,%(event_ts)s,%(card_hash)s,%(card_last4)s,"
-                "%(merchant)s,%(category)s,%(amt)s,%(city_pop)s,%(state)s,%(age)s,%(distance_km)s,'VALID') RETURNING id",
-                m).fetchone()["id"]
+                "state, age, distance_km, status, data_version) VALUES (%(trans_num)s,%(event_ts)s,%(card_hash)s,"
+                "%(card_last4)s,%(merchant)s,%(category)s,%(amt)s,%(city_pop)s,%(state)s,%(age)s,%(distance_km)s,'VALID',"
+                "%(data_version)s) RETURNING id",
+                {**m, "data_version": dv}).fetchone()["id"]
         conn.execute(
             "INSERT INTO scores (txn_id, status, score_raw, score, model_version, feature_set_version, features, error, "
             "latency_ms) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -185,6 +199,14 @@ class FastLane:
             "INSERT INTO routing_decisions (txn_id, route, config_version, t_medium, t_high) VALUES (%s,%s,%s,%s,%s)",
             (txn_id, rt, self.rc["config_version"] if self.rc else None, t_med, t_high))
         return txn_id
+
+
+def clean_data_version(v: str | None) -> str:
+    """Header X-Data-Version của nguồn (FR-08); thiếu hoặc không hợp lệ -> DATA_VERSION trong cấu hình."""
+    v = (v or "").strip()
+    if not v or len(v) > DATA_VERSION_MAX or not v.isprintable():
+        return settings.data_version
+    return v
 
 
 def _same(a, b) -> bool:

@@ -417,6 +417,21 @@ docker compose --profile monitoring up -d
 | Dữ liệu "cùng schema, khác nghĩa" | gửi giao dịch có category lạ, `dob` sau ngày giao dịch, hoặc thời gian lệch xa luồng | Mã lỗi `UNKNOWN:category`, `OUT_OF_RANGE:dob`, `STALE:event_ts`/`FUTURE:event_ts` → hồ sơ UNSCORED, đếm ở `api_validation_errors_total` |
 | Lệch feature offline/online | `python -m fraudlens.tools.admin check-parity 20000` | `KHỚP`; nếu lệch, in số giao dịch lệch theo từng feature |
 
+Ba tình huống lỗi dịch vụ chạy và tự kiểm được bằng một lệnh (stack phải đang chạy): Scorer tắt, LLM timeout, tăng tải.
+Kết quả ghi vào `chaos_report.json`, thoát mã 1 nếu có kiểm tra không đạt. Công cụ luôn bật lại scorer/worker khi xong:
+
+```powershell
+python -m fraudlens.tools.chaos                 # cả 3 kịch bản; hoặc: python -m fraudlens.tools.chaos scorer llm
+```
+
+Giao dịch hợp lệ bị UNSCORED trong lúc dịch vụ lỗi (kể cả do các kiểm thử trên) chấm lại được bằng lệnh dưới. Ra LOW thì
+hồ sơ đóng thành `CLOSED_RESCORED`, đứng tên Risk Lead chạy lệnh; ra MEDIUM/HIGH thì hồ sơ vẫn mở và được soạn brief mới:
+
+```powershell
+python -m fraudlens.tools.admin rescore-unscored --by risklead --dry-run   # chấm thử, không ghi gì
+python -m fraudlens.tools.admin rescore-unscored --by risklead
+```
+
 ### Bước 13 – Kiểm thử tải ở cao điểm Mức 2 (200 giao dịch/giây)
 
 1. `notepad .env`, đổi `API_WORKERS=2` thành `API_WORKERS=4`, lưu.

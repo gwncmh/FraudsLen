@@ -111,7 +111,7 @@ def dashboard(window: Literal["live", "stream"] = "live", user: User = Depends(c
             "b.brief_source FROM cases c JOIN transactions t ON t.id = c.txn_id JOIN scores s ON s.txn_id = t.id "
             "JOIN routing_decisions d ON d.txn_id = t.id "
             "LEFT JOIN LATERAL (SELECT factors, brief, brief_source FROM briefs WHERE case_id = c.id ORDER BY id DESC LIMIT 1) b ON true "
-            "ORDER BY c.id DESC LIMIT 15").fetchall()
+            "WHERE c.route <> 'LOW' ORDER BY c.id DESC LIMIT 15").fetchall()
         monitor = conn.execute(
             "SELECT DISTINCT ON (metric, feature) metric, feature, value, level, owner, action, computed_at FROM monitor_metrics "
             "ORDER BY metric, feature, computed_at DESC").fetchall()

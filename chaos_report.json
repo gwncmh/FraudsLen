@@ -1,0 +1,363 @@
+{
+  "run_at": "2026-12-03T18:56:04.607308+00:00",
+  "data_version": "fraudTest.csv@12d553ab1944",
+  "scenarios": {
+    "scorer": {
+      "replay": {
+        "run_at": "2026-12-03T18:56:19.953067+00:00",
+        "args": {
+          "csv": "data/fraudTest.csv",
+          "api": "http://localhost:8000",
+          "key": "***",
+          "limit": 200,
+          "offset": 47975,
+          "tps": 20,
+          "threads": 4,
+          "fault_rate": 0.0,
+          "label_delay_days": 7.0,
+          "no_labels": false,
+          "label_backfill": false,
+          "seed": 7
+        },
+        "sent": 200,
+        "duration_s": 10.008633200000077,
+        "throughput_tps": 19.982748493570377,
+        "latency_client_ms": {
+          "n": 200,
+          "p50": 58.1564999999955,
+          "p95": 300.2618449997499,
+          "p99": 369.1916940001738,
+          "max": 385.02610000023196
+        },
+        "latency_server_ms": {
+          "n": 200,
+          "p50": 13.34,
+          "p95": 320.1615,
+          "p99": 331.15729999999985,
+          "max": 355.87
+        },
+        "routes": {
+          "UNSCORED": 200
+        },
+        "errors": {},
+        "faults_by_route": {},
+        "t_fail_01": {
+          "passed": true,
+          "faults_injected": 0,
+          "faults_to_low": {}
+        },
+        "stopped_early": false,
+        "labels": {
+          "sent": 209,
+          "failed": 0,
+          "carried_in": 20009,
+          "pending": 20000
+        },
+        "next_offset": 48175,
+        "data_version": "fraudTest.csv@12d553ab1944"
+      },
+      "recovery": {
+        "run_at": "2026-12-03T18:56:40.336690+00:00",
+        "args": {
+          "csv": "data/fraudTest.csv",
+          "api": "http://localhost:8000",
+          "key": "***",
+          "limit": 100,
+          "offset": 48175,
+          "tps": 20,
+          "threads": 4,
+          "fault_rate": 0.0,
+          "label_delay_days": 7.0,
+          "no_labels": false,
+          "label_backfill": false,
+          "seed": 7
+        },
+        "sent": 100,
+        "duration_s": 5.011442499999703,
+        "throughput_tps": 19.954334505485384,
+        "latency_client_ms": {
+          "n": 100,
+          "p50": 61.60760000011578,
+          "p95": 76.33165000015651,
+          "p99": 83.74363099984764,
+          "max": 115.16929999970671
+        },
+        "latency_server_ms": {
+          "n": 100,
+          "p50": 18.745,
+          "p95": 30.354999999999997,
+          "p99": 37.19560000000017,
+          "max": 70.42
+        },
+        "routes": {
+          "LOW": 100
+        },
+        "errors": {},
+        "faults_by_route": {},
+        "t_fail_01": {
+          "passed": true,
+          "faults_injected": 0,
+          "faults_to_low": {}
+        },
+        "stopped_early": false,
+        "labels": {
+          "sent": 84,
+          "failed": 0,
+          "carried_in": 20000,
+          "pending": 20016
+        },
+        "next_offset": 48275,
+        "data_version": "fraudTest.csv@12d553ab1944"
+      },
+      "checks": [
+        {
+          "check": "không giao dịch nào thành LOW khi Scorer tắt",
+          "passed": true,
+          "detail": {
+            "UNSCORED": 200
+          }
+        },
+        {
+          "check": "mọi giao dịch thành UNSCORED",
+          "passed": true,
+          "detail": "200/200"
+        },
+        {
+          "check": "API vẫn trả lời (không lỗi HTTP)",
+          "passed": true,
+          "detail": {}
+        },
+        {
+          "check": "p95 phía server <= 500 ms",
+          "passed": true,
+          "detail": 320.2
+        },
+        {
+          "check": "bật lại Scorer: giao dịch được chấm điểm trở lại",
+          "passed": true,
+          "detail": "health=ok, 100/100 có điểm"
+        }
+      ],
+      "duration_s": 35.4,
+      "passed": true
+    },
+    "llm": {
+      "replay": {
+        "run_at": "2026-12-03T18:57:14.196824+00:00",
+        "args": {
+          "csv": "data/fraudTest.csv",
+          "api": "http://localhost:8000",
+          "key": "***",
+          "limit": 1500,
+          "offset": 48275,
+          "tps": 50,
+          "threads": 4,
+          "fault_rate": 0.0,
+          "label_delay_days": 7.0,
+          "no_labels": false,
+          "label_backfill": false,
+          "seed": 7
+        },
+        "sent": 1500,
+        "duration_s": 30.185690299999806,
+        "throughput_tps": 49.69241998749353,
+        "latency_client_ms": {
+          "n": 1500,
+          "p50": 63.168600000153674,
+          "p95": 81.1588300001631,
+          "p99": 101.52366000029815,
+          "max": 540.8004000000801
+        },
+        "latency_server_ms": {
+          "n": 1500,
+          "p50": 20.66,
+          "p95": 39.1415,
+          "p99": 64.06609999999998,
+          "max": 537.46
+        },
+        "routes": {
+          "LOW": 1494,
+          "HIGH": 4,
+          "MEDIUM": 2
+        },
+        "errors": {},
+        "faults_by_route": {},
+        "t_fail_01": {
+          "passed": true,
+          "faults_injected": 0,
+          "faults_to_low": {}
+        },
+        "stopped_early": false,
+        "labels": {
+          "sent": 1460,
+          "failed": 0,
+          "carried_in": 20016,
+          "pending": 20056
+        },
+        "next_offset": 49775,
+        "data_version": "fraudTest.csv@12d553ab1944"
+      },
+      "cases": 6,
+      "brief_latency_ms": {
+        "n": 6,
+        "max": 3013.1
+      },
+      "checks": [
+        {
+          "check": "có hồ sơ MEDIUM/HIGH mới để thử",
+          "passed": true,
+          "detail": 6
+        },
+        {
+          "check": "mọi hồ sơ vẫn có brief khi LLM timeout",
+          "passed": true,
+          "detail": "6/6"
+        },
+        {
+          "check": "brief là dạng mẫu (fallback)",
+          "passed": true,
+          "detail": [
+            "fallback"
+          ]
+        },
+        {
+          "check": "điểm không bị ảnh hưởng (hồ sơ MEDIUM/HIGH đều SCORED)",
+          "passed": true,
+          "detail": [
+            "SCORED"
+          ]
+        },
+        {
+          "check": "API vẫn trả lời (không lỗi HTTP)",
+          "passed": true,
+          "detail": {}
+        },
+        {
+          "check": "p95 phía server <= 500 ms",
+          "passed": true,
+          "detail": 39.1
+        }
+      ],
+      "duration_s": 41.8,
+      "passed": true
+    },
+    "load": {
+      "replay": {
+        "run_at": "2026-12-03T18:58:31.705817+00:00",
+        "args": {
+          "csv": "data/fraudTest.csv",
+          "api": "http://localhost:8000",
+          "key": "***",
+          "limit": 5000,
+          "offset": 49775,
+          "tps": 200,
+          "threads": 16,
+          "fault_rate": 0.02,
+          "label_delay_days": 7.0,
+          "no_labels": false,
+          "label_backfill": false,
+          "seed": 7
+        },
+        "sent": 5000,
+        "duration_s": 68.94933589999982,
+        "throughput_tps": 72.51701462725782,
+        "latency_client_ms": {
+          "n": 5000,
+          "p50": 113.95220000008521,
+          "p95": 302.4497150000117,
+          "p99": 376.33741299956,
+          "max": 584.9468000001252
+        },
+        "latency_server_ms": {
+          "n": 4991,
+          "p50": 104.22,
+          "p95": 284.85,
+          "p99": 355.75400000000013,
+          "max": 601.04
+        },
+        "routes": {
+          "LOW": 4874,
+          "HIGH": 25,
+          "MEDIUM": 13,
+          "UNSCORED": 88
+        },
+        "errors": {
+          "fault:negative_amt": 13,
+          "fault:bad_lat": 22,
+          "fault:missing_field": 9,
+          "fault:bad_time": 14,
+          "fault:duplicate": 9,
+          "fault:bool_amt": 14,
+          "fault:bad_amt": 16
+        },
+        "faults_by_route": {
+          "bad_amt": {
+            "UNSCORED": 16
+          },
+          "bad_lat": {
+            "UNSCORED": 22
+          },
+          "bad_time": {
+            "UNSCORED": 14
+          },
+          "bool_amt": {
+            "UNSCORED": 14
+          },
+          "duplicate": {
+            "LOW": 9
+          },
+          "missing_field": {
+            "UNSCORED": 9
+          },
+          "negative_amt": {
+            "UNSCORED": 13
+          }
+        },
+        "t_fail_01": {
+          "passed": true,
+          "faults_injected": 88,
+          "faults_to_low": {}
+        },
+        "stopped_early": false,
+        "labels": {
+          "sent": 4930,
+          "failed": 0,
+          "carried_in": 20056,
+          "pending": 20126
+        },
+        "next_offset": 54775,
+        "data_version": "fraudTest.csv@12d553ab1944"
+      },
+      "checks": [
+        {
+          "check": "p95 phía server <= 500 ms",
+          "passed": true,
+          "detail": 284.9
+        },
+        {
+          "check": "không lỗi HTTP",
+          "passed": true,
+          "detail": {}
+        },
+        {
+          "check": "T-FAIL-01: payload lỗi không thành LOW",
+          "passed": true,
+          "detail": {
+            "passed": true,
+            "faults_injected": 88,
+            "faults_to_low": {}
+          }
+        },
+        {
+          "check": "thông lượng thực tế (GD/giây)",
+          "passed": true,
+          "detail": 72.5
+        }
+      ],
+      "duration_s": 69.6,
+      "passed": true
+    }
+  },
+  "passed": true,
+  "next_offset": 54775
+}

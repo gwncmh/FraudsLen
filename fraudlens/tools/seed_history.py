@@ -21,8 +21,8 @@ from fraudlens.ml.data import USECOLS
 CHUNK = 200_000
 INSERT_SQL = (
     "INSERT INTO transactions (trans_num, event_ts, card_hash, card_last4, merchant, category, amt, city_pop, "
-    "state, age, distance_km, status) VALUES (%(trans_num)s,%(event_ts)s,%(card_hash)s,%(card_last4)s,"
-    "%(merchant)s,%(category)s,%(amt)s,%(city_pop)s,%(state)s,%(age)s,%(distance_km)s,'SEED') "
+    "state, age, distance_km, status, data_version) VALUES (%(trans_num)s,%(event_ts)s,%(card_hash)s,%(card_last4)s,"
+    "%(merchant)s,%(category)s,%(amt)s,%(city_pop)s,%(state)s,%(age)s,%(distance_km)s,'SEED',%(data_version)s) "
     "ON CONFLICT (trans_num) DO NOTHING")
 
 
@@ -44,12 +44,14 @@ def seed(csv: str, days: int = 30, progress=None) -> dict:
     if t_max is None:
         raise RuntimeError(f"{csv} rỗng")
     cutoff = t_max - days * 86400
+    from fraudlens.tools.simulator import data_version_of  # FR-08: lịch sử nạp sẵn cũng ghi bản dữ liệu nguồn
+    dv = data_version_of(csv)
     n_rows, n_read = 0, 0
     for ch in pd.read_csv(csv, usecols=USECOLS, dtype={"cc_num": str, "trans_num": str}, chunksize=CHUNK):
         n_read += len(ch)
         ch = ch[_epoch(ch["trans_date_trans_time"]) >= cutoff]
         if len(ch):
-            rows = [pii.minimize(r, key) for r in ch.to_dict("records")]
+            rows = [{**pii.minimize(r, key), "data_version": dv} for r in ch.to_dict("records")]
             with tx() as conn:
                 with conn.cursor() as cur:
                     cur.executemany(INSERT_SQL, rows)

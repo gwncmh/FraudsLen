@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Body, Depends, FastAPI, HTTPException
+from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -107,9 +107,9 @@ def startup() -> None:
 
 # ------------------------------------------------------------------ nguồn dữ liệu
 @app.post("/v1/transactions", dependencies=[Depends(require_source)])
-def ingest(raw: dict = Body(...)):
+def ingest(raw: dict = Body(...), x_data_version: str | None = Header(None)):
     refresh_routing()
-    return lane.process(raw)
+    return lane.process(raw, x_data_version)
 
 
 class Label(BaseModel):
@@ -139,7 +139,7 @@ def list_cases(status: Literal["open", "closed", "all"] = "open", route: str | N
     if status == "open":
         where.append("c.status IN ('OPEN','INVESTIGATING','ESCALATED')")
     elif status == "closed":
-        where.append("c.status IN ('CLOSED_FRAUD','CLOSED_LEGIT','CLOSED_INVALID')")
+        where.append("c.status LIKE 'CLOSED%%'")
     if route:
         where.append("c.route = %s"); args.append(route)
     if assigned_role:
@@ -161,7 +161,8 @@ def get_case(case_id: int, user: User = Depends(current_user)):
     with tx() as conn:
         c = conn.execute(
             "SELECT c.*, t.trans_num, t.event_ts, t.card_last4, t.merchant, t.category, t.amt, t.city_pop, t.state, "
-            "t.age, t.distance_km, t.status AS txn_status, t.validation_errors, s.status AS score_status, s.score, "
+            "t.age, t.distance_km, t.status AS txn_status, t.validation_errors, t.data_version, s.status AS score_status, "
+            "s.score, "
             "s.score_raw, s.model_version, s.feature_set_version, s.features, s.error AS score_error, "
             "d.config_version, d.t_medium, d.t_high FROM cases c JOIN transactions t ON t.id = c.txn_id "
             "JOIN scores s ON s.txn_id = t.id JOIN routing_decisions d ON d.txn_id = t.id WHERE c.id = %s",
@@ -185,14 +186,15 @@ def get_case(case_id: int, user: User = Depends(current_user)):
 
 
 class Action(BaseModel):
-    action: Literal["NOTE", "INVESTIGATE", "ESCALATE", "CLOSE_FRAUD", "CLOSE_LEGIT", "CLOSE_INVALID", "REGENERATE_BRIEF",
-                    "VIEW", "BRIEF_USEFUL", "BRIEF_NOT_USEFUL"]
+    action: Literal["NOTE", "INVESTIGATE", "ESCALATE", "CLOSE_FRAUD", "CLOSE_LEGIT", "CLOSE_INVALID", "CLOSE_INCONCLUSIVE",
+                    "REGENERATE_BRIEF", "VIEW", "BRIEF_USEFUL", "BRIEF_NOT_USEFUL"]
     note: str | None = None
 
 
-# CLOSE_INVALID: payload lỗi, không có dữ liệu để kết luận gian lận hay hợp lệ – ghi đúng như vậy thay vì ép chọn một bên
+# CLOSE_INVALID: payload lỗi, không có dữ liệu để kết luận gian lận hay hợp lệ – ghi đúng như vậy thay vì ép chọn một bên.
+# CLOSE_INCONCLUSIVE: dữ liệu hợp lệ, đã điều tra nhưng không đủ bằng chứng để kết luận (PB-15).
 NEW_STATUS = {"INVESTIGATE": "INVESTIGATING", "ESCALATE": "ESCALATED", "CLOSE_FRAUD": "CLOSED_FRAUD",
-              "CLOSE_LEGIT": "CLOSED_LEGIT", "CLOSE_INVALID": "CLOSED_INVALID"}
+              "CLOSE_LEGIT": "CLOSED_LEGIT", "CLOSE_INVALID": "CLOSED_INVALID", "CLOSE_INCONCLUSIVE": "CLOSED_INCONCLUSIVE"}
 # Thao tác chỉ ghi nhận (đo thời gian xử lý, đánh giá brief), không đổi trạng thái – được phép cả khi hồ sơ đã đóng
 PASSIVE = {"VIEW", "BRIEF_USEFUL", "BRIEF_NOT_USEFUL"}
 
@@ -221,6 +223,8 @@ def act(case_id: int, a: Action, user: User = Depends(current_user)):
                 raise HTTPException(409, "hồ sơ đã ở trạng thái này")
             if a.action == "CLOSE_INVALID" and c["txn_status"] != "INVALID":
                 raise HTTPException(400, "chỉ đóng 'lỗi dữ liệu' cho giao dịch có payload lỗi")
+            if a.action == "CLOSE_INCONCLUSIVE" and c["txn_status"] == "INVALID":
+                raise HTTPException(400, "payload lỗi: đóng 'lỗi dữ liệu' thay vì 'không đủ bằng chứng'")
             conn.execute("UPDATE cases SET status = %s, updated_at = now()"
                          + (", assigned_role = 'risk_lead'" if a.action == "ESCALATE" else "") + " WHERE id = %s",
                          (NEW_STATUS[a.action], case_id))
@@ -230,6 +234,45 @@ def act(case_id: int, a: Action, user: User = Depends(current_user)):
                      (case_id, user.name, user.role, a.action, note or None))
         audit(conn, "case", str(case_id), a.action, f"user:{user.name}", {"role": user.role, "note": note})
     return {"ok": True}
+
+
+class BulkCloseInvalid(BaseModel):
+    note: str = ""
+    dry_run: bool = True
+
+
+BULK_CLOSE_MAX = 5000
+OPEN_SQL = "c.status IN ('OPEN','INVESTIGATING','ESCALATED')"
+
+
+@app.post("/v1/cases/bulk-close-invalid")
+def bulk_close_invalid(req: BulkCloseInvalid, user: User = Depends(current_user)):
+    """Đóng hàng loạt hồ sơ đang mở của giao dịch có payload lỗi (INVALID, luôn là UNSCORED) thành CLOSED_INVALID.
+    Chỉ Risk Lead (hồ sơ chuyển cấp thuộc về Risk Lead). Mỗi hồ sơ vẫn có case_action + dòng audit riêng như khi đóng
+    tay, thêm một dòng audit tóm tắt cho cả lô. dry_run=True: chỉ đếm, không ghi gì."""
+    require_role(user, "risk_lead")
+    note = req.note.strip()
+    with tx() as conn:
+        if req.dry_run:
+            by_error = conn.execute(
+                "SELECT coalesce(s.error, '?') AS error, count(*) AS n FROM cases c JOIN transactions t ON t.id = c.txn_id "
+                f"JOIN scores s ON s.txn_id = t.id WHERE {OPEN_SQL} AND t.status = 'INVALID' GROUP BY 1 ORDER BY 2 DESC").fetchall()
+            return {"dry_run": True, "count": sum(r["n"] for r in by_error), "by_error": by_error}
+        if not note:
+            raise HTTPException(400, "đóng hồ sơ bắt buộc ghi nhận định")
+        ids = [r["id"] for r in conn.execute(
+            f"SELECT c.id FROM cases c JOIN transactions t ON t.id = c.txn_id WHERE {OPEN_SQL} AND t.status = 'INVALID' "
+            "ORDER BY c.id LIMIT %s FOR UPDATE OF c SKIP LOCKED", (BULK_CLOSE_MAX,)).fetchall()]
+        if not ids:
+            return {"dry_run": False, "closed": 0}
+        conn.execute("UPDATE cases SET status = 'CLOSED_INVALID', updated_at = now() WHERE id = ANY(%s)", (ids,))
+        for cid in ids:
+            conn.execute("INSERT INTO case_actions (case_id, actor, role, action, note) VALUES (%s,%s,%s,%s,%s)",
+                         (cid, user.name, user.role, "CLOSE_INVALID", note))
+            audit(conn, "case", str(cid), "CLOSE_INVALID", f"user:{user.name}", {"role": user.role, "note": note, "bulk": True})
+        audit(conn, "case", "bulk", "BULK_CLOSE_INVALID", f"user:{user.name}",
+              {"role": user.role, "note": note, "count": len(ids), "first_id": ids[0], "last_id": ids[-1]})
+    return {"dry_run": False, "closed": len(ids), "more": len(ids) == BULK_CLOSE_MAX}
 
 
 @app.get("/v1/stats")

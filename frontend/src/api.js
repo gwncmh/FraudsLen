@@ -55,6 +55,7 @@ export const api = {
   cases: (params) => call(`/v1/cases?${new URLSearchParams(params)}`),
   caseDetail: (id) => call(`/v1/cases/${id}`),
   act: (id, action, note) => post(`/v1/cases/${id}/actions`, { action, note }),
+  bulkCloseInvalid: (note, dry_run) => post("/v1/cases/bulk-close-invalid", { note, dry_run }),
   // thống kê
   stats: () => call("/v1/stats"),
   productStats: () => call("/v1/stats/product"),

@@ -2,7 +2,8 @@
 
 Rubric tự động cho một nhận định (mỗi phần tử summary / risk_signals của brief):
   có căn cứ  <=>  có trường căn cứ hợp lệ  AND  mọi con số có trong dữ liệu  AND  không trái dữ liệu
-               AND  không có cụm từ kết luận/ra lệnh  (cùng tiêu chí với guardrail.grade_claim)
+               AND  không phóng đại  AND  không có cụm từ kết luận/ra lệnh  (cùng tiêu chí với guardrail.grade_claim)
+Ngưỡng và cách hiểu từng đặc điểm theo hướng dẫn chấm tay "Chấm căn cứ Case Brief" để người và máy chấm cùng chuẩn.
 Chấm trên brief ĐÃ LƯU (cả brief LLM lẫn brief mẫu), dữ liệu dựng lại đúng như lúc soạn (build_data).
 
 Lưu ý khi đọc số: brief LLM được lưu đã ĐI QUA guardrail, mà guardrail dùng đúng rubric này, nên grounded_rate của
@@ -14,6 +15,7 @@ nguồn "llm" gần như luôn ~100% – con số đó chỉ nói guardrail ch�
 
   python -m fraudlens.tools.admin eval-briefs 200 [--export briefs_eval.csv]
   python -m fraudlens.tools.admin eval-briefs --import briefs_eval.csv      # sau khi người chấm điền human_grounded
+  python -m fraudlens.tools.admin eval-briefs --import briefs_eval.csv --rescore   # chấm lại cột auto bằng rubric hiện tại
 """
 from __future__ import annotations
 
@@ -44,7 +46,7 @@ def evaluate_briefs(items: list[dict]) -> dict:
     for it in items:
         pool = _data_numbers(it["data"])
         for kind, text, ev in claims_of(it["brief"]):
-            e = grade_claim(text, ev, it["data"], pool)
+            e = grade_claim(text, ev, it["data"], pool, kind)
             ok = not e
             claims.append({"brief_id": it["brief_id"], "case_id": it["case_id"], "source": it["source"], "kind": kind,
                            "text": text, "evidence": ev, "auto_grounded": ok, "auto_errors": e})
@@ -91,10 +93,35 @@ def guardrail_stats(rows: list[dict]) -> dict:
             "rejection_reasons": dict(reasons)}
 
 
-def human_agreement(path: str) -> dict:
-    """Đọc file --export đã có cột human_grounded (1/0, bỏ trống = chưa chấm). So rubric tự động với người chấm."""
+def parse_data_text(text: str) -> dict:
+    """Ngược lại data_text: dựng lại DATA từ cột data của file chấm tay (để chấm lại bằng rubric mới, không cần DB)."""
+    data: dict = {"fields": {}}
+    for line in (text or "").splitlines():
+        k, sep, v = line.partition(" = ")
+        if not sep:
+            continue
+        k = k.strip()
+        if k in ("route", "score_status", "errors", "top_factors"):
+            data[k] = v
+            continue
+        try:
+            num = float(v)
+            val = int(num) if num.is_integer() and "." not in v else num
+        except ValueError:
+            val = v
+        if k == "score":
+            data[k] = val if v != "None" else None
+        else:
+            data["fields"][k] = val
+    return data
+
+
+def human_agreement(path: str, rescore: bool = False) -> dict:
+    """Đọc file --export đã có cột human_grounded (1/0, bỏ trống = chưa chấm). So rubric tự động với người chấm.
+    rescore: bỏ qua cột auto_grounded trong file, chấm lại từ text / evidence / data bằng rubric hiện tại; kèm danh sách
+    các dòng người và máy chấm khác nhau để xem lại."""
     truthy, falsy = {"1", "true", "yes", "y", "co", "có", "x"}, {"0", "false", "no", "n", "khong", "không"}
-    pairs, by_src, skipped = [], {}, 0
+    pairs, by_src, skipped, diffs = [], {}, 0, []
     with open(path, newline="", encoding="utf-8-sig") as f:
         # Excel với định dạng vùng Việt Nam lưu CSV bằng dấu ';' (hoặc tab khi lưu "Unicode Text"): đoán từ dòng tiêu đề
         header = f.readline()
@@ -105,7 +132,16 @@ def human_agreement(path: str) -> dict:
             if h not in truthy | falsy:
                 skipped += 1
                 continue
-            a, hv = (row.get("auto_grounded") or "").strip().lower() in ("1", "true"), h in truthy
+            hv = h in truthy
+            if rescore:
+                errs = grade_claim(row.get("text") or "", [e for e in (row.get("evidence") or "").split(";") if e],
+                                   parse_data_text(row.get("data") or ""), kind=row.get("kind") or None)
+                a = not errs
+                if a != hv:
+                    diffs.append({"brief_id": row.get("brief_id"), "kind": row.get("kind"), "human": int(hv),
+                                  "auto": int(a), "auto_errors": errs, "note": row.get("note") or "", "text": row.get("text")})
+            else:
+                a = (row.get("auto_grounded") or "").strip().lower() in ("1", "true")
             pairs.append((a, hv))
             st = by_src.setdefault(row.get("source") or "?", [0, 0])
             st[0] += 1
@@ -125,7 +161,8 @@ def human_agreement(path: str) -> dict:
             "auto_grounded_rate": (tp + fp) / n,
             "agreement": po, "cohen_kappa": (po - pe) / (1 - pe) if pe < 1 else 1.0,
             "confusion": {"auto_ok_human_ok": tp, "auto_ok_human_bad": fp, "auto_bad_human_ok": fn, "auto_bad_human_bad": tn},
-            "by_source": {k: {"graded": v[0], "human_grounded_rate": v[1] / v[0]} for k, v in by_src.items()}}
+            "by_source": {k: {"graded": v[0], "human_grounded_rate": v[1] / v[0]} for k, v in by_src.items()},
+            **({"rescored": True, "disagreements": diffs} if rescore else {})}
 
 
 EVAL_SQL = """

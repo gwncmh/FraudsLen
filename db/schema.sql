@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS transactions (
     validation_errors JSONB NOT NULL DEFAULT '[]',
     received_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Phiên bản dữ liệu nguồn (FR-08): file/bộ dữ liệu mà giao dịch đến từ, vd. "fraudTest.csv@3f2a9c1b7d4e".
+-- Nguồn gửi qua header X-Data-Version; DB tạo từ bản cũ được thêm cột (giao dịch cũ để NULL = không rõ).
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS data_version TEXT;
 CREATE INDEX IF NOT EXISTS ix_txn_card_time ON transactions (card_hash, event_ts);
 CREATE INDEX IF NOT EXISTS ix_txn_event_ts ON transactions (event_ts);
 
@@ -49,20 +52,24 @@ CREATE TABLE IF NOT EXISTS cases (
     txn_id         BIGINT UNIQUE NOT NULL REFERENCES transactions(id),
     route          TEXT NOT NULL,
     status         TEXT NOT NULL DEFAULT 'OPEN'
-                   CHECK (status IN ('OPEN','INVESTIGATING','ESCALATED','CLOSED_FRAUD','CLOSED_LEGIT','CLOSED_INVALID')),
+                   CHECK (status IN ('OPEN','INVESTIGATING','ESCALATED','CLOSED_FRAUD','CLOSED_LEGIT','CLOSED_INVALID',
+                                     'CLOSED_INCONCLUSIVE','CLOSED_RESCORED')),
     assigned_role  TEXT NOT NULL DEFAULT 'analyst',
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ix_cases_queue ON cases (status, route, created_at);
 -- DB tạo từ bản schema cũ: thêm trạng thái CLOSED_INVALID (đóng hồ sơ của payload lỗi mà không ép kết luận gian lận/hợp lệ)
+-- và CLOSED_INCONCLUSIVE (dữ liệu hợp lệ nhưng không đủ bằng chứng để kết luận, PB-15)
+-- và CLOSED_RESCORED (UNSCORED do lỗi dịch vụ, chấm lại ra LOW: admin rescore-unscored)
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'cases_status_check' AND conrelid = 'cases'::regclass
-               AND pg_get_constraintdef(oid) NOT LIKE '%CLOSED_INVALID%') THEN
+               AND pg_get_constraintdef(oid) NOT LIKE '%CLOSED_RESCORED%') THEN
         ALTER TABLE cases DROP CONSTRAINT cases_status_check;
         ALTER TABLE cases ADD CONSTRAINT cases_status_check
-            CHECK (status IN ('OPEN','INVESTIGATING','ESCALATED','CLOSED_FRAUD','CLOSED_LEGIT','CLOSED_INVALID'));
+            CHECK (status IN ('OPEN','INVESTIGATING','ESCALATED','CLOSED_FRAUD','CLOSED_LEGIT','CLOSED_INVALID',
+                              'CLOSED_INCONCLUSIVE','CLOSED_RESCORED'));
     END IF;
 END $$;
 

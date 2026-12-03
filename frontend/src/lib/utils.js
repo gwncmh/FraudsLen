@@ -8,7 +8,7 @@ export function cn(...inputs) {
 export const ROLE_LABELS = { analyst: "Fraud Analyst", risk_lead: "Risk Lead", admin: "Admin" };
 export const CASE_STATUS = {
   OPEN: "Mới", INVESTIGATING: "Đang điều tra", ESCALATED: "Đã chuyển cấp", CLOSED_FRAUD: "Đóng – gian lận", CLOSED_LEGIT: "Đóng – hợp lệ",
-  CLOSED_INVALID: "Đóng – lỗi dữ liệu",
+  CLOSED_INVALID: "Đóng – lỗi dữ liệu", CLOSED_INCONCLUSIVE: "Đóng – không đủ bằng chứng", CLOSED_RESCORED: "Đóng – chấm lại ra LOW",
 };
 export const JOB_STATUS = { RUNNING: "Đang chạy", STOPPING: "Đang dừng", DONE: "Xong", FAILED: "Lỗi", STOPPED: "Đã dừng" };
 export const JOB_KINDS = {

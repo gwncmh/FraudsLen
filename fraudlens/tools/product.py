@@ -15,7 +15,7 @@ from fraudlens.common.config import settings
 HANDLING_SQL = """
 WITH v AS (SELECT case_id, min(created_at) AS first_view FROM case_actions WHERE action = 'VIEW' GROUP BY case_id),
      cl AS (SELECT case_id, min(created_at) AS closed_at FROM case_actions
-            WHERE action LIKE 'CLOSE%' GROUP BY case_id)
+            WHERE action LIKE 'CLOSE%' AND action <> 'CLOSE_RESCORED' GROUP BY case_id)
 SELECT c.id, c.route, EXTRACT(EPOCH FROM cl.closed_at - v.first_view) AS handling_s,
        (SELECT b.brief_source FROM briefs b WHERE b.case_id = c.id AND b.created_at <= v.first_view
         ORDER BY b.created_at DESC LIMIT 1) AS brief_at_view

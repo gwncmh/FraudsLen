@@ -575,3 +575,186 @@ def test_next_offset_accounts_for_rows_already_in_db(monkeypatch, tmp_path):
     state["job"] = "40"
     assert ops._next_offset("test") == 40
     assert ops._next_offset("train") == 40                                 # không có fraudTrain.csv: theo job
+
+
+# ---------------------------------------------------------------- SRS 9.1: nhãn không được đi kèm giao dịch cần chấm
+@pytest.mark.parametrize("value", [0, 1, True, None, "0"])
+def test_forbidden_columns(monkeypatch, value):
+    """Payload có is_fraud bị từ chối (HTTP 422) trước mọi bước khác: không đọc/ghi DB, không tạo hồ sơ, không audit."""
+    from fastapi import HTTPException
+    from fraudlens.api import service
+    lane, audits = _lane_with_original(monkeypatch, PII_RAW)
+    touched = []
+
+    @contextmanager
+    def no_db():
+        touched.append(1)
+        yield None
+
+    monkeypatch.setattr(service, "tx", no_db)
+    with pytest.raises(HTTPException) as e:
+        lane.process({**PII_RAW, "is_fraud": value})
+    assert e.value.status_code == 422 and e.value.detail["fields"] == ["is_fraud"]
+    assert touched == [] and audits == []
+
+
+def test_forbidden_columns_http(client, monkeypatch):
+    monkeypatch.setattr(api, "refresh_routing", lambda: None)
+    lane, _ = _lane_with_original(monkeypatch, PII_RAW)
+    monkeypatch.setattr(api, "lane", lane)
+    from fraudlens.common.config import settings
+    r = client.post("/v1/transactions", json={**PII_RAW, "is_fraud": 0}, headers={"X-API-Key": settings.source_api_key})
+    assert r.status_code == 422 and "is_fraud" in r.text
+
+
+# ---------------------------------------------------------------- FR-08: phiên bản dữ liệu của từng giao dịch
+class _RecConn:
+    def __init__(self):
+        self.sql = []
+
+    def execute(self, sql, params=None):
+        self.sql.append((sql, params))
+        return SimpleNamespace(fetchone=lambda: {"id": 1})
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_fr08_data_version_written_with_transaction(valid):
+    from fraudlens.api import service
+    lane = object.__new__(service.FastLane)
+    lane.rc = None
+    conn = _RecConn()
+    m = pii.minimize(PII_RAW, b"test-key-0123456789abcdef") if valid else None
+    lane._write(conn, PII_RAW, "t-pii", [] if valid else ["MISSING:amt"], m, None, {"status": "INVALID"},
+                "UNSCORED", 1.0, 1.0, None, "fraudTest.csv@abc123")
+    sql, params = conn.sql[0]
+    assert sql.startswith("INSERT INTO transactions") and "data_version" in sql
+    assert "fraudTest.csv@abc123" in (params.values() if isinstance(params, dict) else params)
+
+
+@pytest.mark.parametrize("header, expected", [
+    ("fraudTest.csv@3f2a9c1b7d4e", "fraudTest.csv@3f2a9c1b7d4e"),
+    ("  v2  ", "v2"),
+    (None, "unspecified"), ("", "unspecified"), ("x" * 65, "unspecified"), ("a\nb", "unspecified"),
+])
+def test_fr08_clean_data_version(monkeypatch, header, expected):
+    from fraudlens.api import service
+    monkeypatch.setattr(service, "settings", SimpleNamespace(data_version="unspecified"))
+    assert service.clean_data_version(header) == expected
+
+
+def test_fr08_simulator_data_version_follows_file_content(tmp_path):
+    f = tmp_path / "fraudTest.csv"
+    f.write_text("a,b\n1,2\n", encoding="utf-8")
+    v1 = simulator.data_version_of(str(f))
+    assert re.fullmatch(r"fraudTest\.csv@[0-9a-f]{12}", v1)
+    f.write_text("a,b\n1,2\n3,4\n", encoding="utf-8")  # cache theo kích thước + mtime: nội dung mới phải đổi phiên bản
+    assert simulator.data_version_of(str(f)) != v1
+
+
+def test_schema_adds_data_version_column():
+    sql = api.SCHEMA_FILE.read_text(encoding="utf-8")
+    assert "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS data_version TEXT" in sql
+
+
+# ---------------------------------------------------------------- đóng "không đủ bằng chứng" (PB-15)
+def test_hum01_close_inconclusive_for_valid_transaction(client):
+    assert act(client, "tok-analyst", "CLOSE_INCONCLUSIVE", None).status_code == 400   # vẫn bắt buộc ghi nhận định
+    assert act(client, "tok-analyst", "CLOSE_INCONCLUSIVE").status_code == 200
+    assert ("CLOSED_INCONCLUSIVE", 7) in [p for s, p in client.state.conn.sql if s.startswith("UPDATE cases SET status")]
+    assert client.state.audits[-1][2] == "CLOSE_INCONCLUSIVE"
+
+
+def test_hum01_close_inconclusive_not_for_invalid_payload(client):
+    client.state.conn = FakeConn("OPEN", txn_status="INVALID")
+    assert act(client, "tok-analyst", "CLOSE_INCONCLUSIVE").status_code == 400
+
+
+def test_playbook_has_inconclusive_section():
+    text = (REPO / "kb" / "playbook.md").read_text(encoding="utf-8")
+    assert "## PB-15 " in text and "PB-15" in text.split("## PB-10", 1)[1].split("## PB-11", 1)[0]
+
+
+# ---------------------------------------------------------------- tiêm lỗi dịch vụ (tools/chaos.py)
+def test_chaos_checks_count_only_real_http_errors():
+    from fraudlens.tools import chaos
+    rep = {"errors": {"fault:bad_amt": 3, "http_503": 2}, "latency_server_ms": {"p95": 120.0}}
+    assert chaos.http_errors(rep) == 2
+    assert chaos.p95_check(rep)["passed"]
+    assert not chaos.p95_check({"latency_server_ms": {"p95": 900.0}})["passed"]
+    assert not chaos.p95_check({"latency_server_ms": {"n": 0}})["passed"]
+
+
+def test_chaos_fails_when_valid_transactions_are_not_scored():
+    from fraudlens.tools import chaos
+    faults = {"bad_amt": {"UNSCORED": 8}, "duplicate": {"LOW": 2}}
+    ok = {"sent": 110, "routes": {"LOW": 100, "HIGH": 2, "UNSCORED": 8}, "faults_by_route": faults}
+    assert chaos.scored_check(ok)["detail"] == "100/100" and chaos.scored_check(ok)["passed"]
+    slow = {"sent": 110, "routes": {"LOW": 38, "UNSCORED": 72}, "faults_by_route": faults}
+    assert chaos.scored_check(slow)["detail"] == "36/100" and not chaos.scored_check(slow)["passed"]
+    assert not chaos.scored_check({"sent": 0, "routes": {}, "faults_by_route": {}})["passed"]
+
+
+# ---------------------------------------------------------------- chấm lại UNSCORED do lỗi dịch vụ (tools/rescore.py)
+@pytest.mark.parametrize("score,expected,status", [(0.01, "LOW", "CLOSED_RESCORED"), (0.9, "HIGH", "OPEN")])
+def test_rescore_updates_case_and_keeps_human_in_the_loop(monkeypatch, score, expected, status):
+    from fraudlens.tools import rescore
+    txn = {"id": 5, "trans_num": "t5", "card_hash": "h", "event_ts": 1_600_000_000, "amt": 10, "category": "misc_pos",
+           "merchant": "m", "age": 40, "distance_km": 3, "city_pop": 1000, "score_status": "SCORING_FAILED",
+           "score_error": "CIRCUIT_OPEN"}
+    sql, audits = [], []
+
+    class Conn:
+        def execute(self, q, p=None):
+            sql.append((q, p))
+            return SimpleNamespace(fetchone=lambda: dict(txn), fetchall=lambda: [])
+
+    monkeypatch.setattr(rescore, "audit", lambda conn, *a: audits.append(a))
+    monkeypatch.setattr(rescore, "_score", lambda *a: {"score": score, "score_raw": score, "model_version": "v"})
+    rc = {"model_version": "v", "config_version": "c", "t_medium": 0.1, "t_high": 0.5}
+    lead = {"username": "lead", "role": "risk_lead"}
+    assert rescore.rescore_one(Conn(), None, rc, 7, lead, dry_run=True) == expected
+    assert not audits and all(q.startswith("SELECT") for q, _ in sql)   # chấm thử không ghi gì
+    assert rescore.rescore_one(Conn(), None, rc, 7, lead, dry_run=False) == expected
+    assert (expected, status, 7) in [p for q, p in sql if q.startswith("UPDATE cases")]
+    assert audits[0][2] == "RESCORED" and audits[0][4]["before"]["error"] == "CIRCUIT_OPEN"
+    closed = [p for q, p in sql if "CLOSE_RESCORED" in q]
+    assert bool(closed) == (expected == "LOW") and all(p[1:3] == ("lead", "risk_lead") for p in closed)
+    assert any(q.startswith("INSERT INTO brief_jobs") for q, _ in sql) == (expected != "LOW")
+
+
+# ---------------------------------------------------------------- Scorer treo (vd. DNS khi container dừng): vẫn trả lời nhanh
+def test_fail01_scorer_hang_is_cut_by_deadline_and_opens_breaker(monkeypatch):
+    import threading
+    import time as _time
+    from fraudlens.api import scorer_client
+    release = threading.Event()
+    calls = []
+
+    def hang(self, features):
+        calls.append(1)
+        release.wait(5)  # giống getaddrinfo treo 8 s: httpx timeout không cắt được
+        raise OSError("name resolution")
+
+    monkeypatch.setattr(scorer_client.ScorerClient, "_post", hang)
+    sc = scorer_client.ScorerClient("http://scorer:8001")
+    sc.deadline_s = 0.05
+    try:
+        t0 = _time.perf_counter()
+        results = [sc.score({}, None) for _ in range(sc.breaker.fail_threshold + 3)]
+        elapsed = _time.perf_counter() - t0
+    finally:
+        release.set()
+        sc.pool.shutdown(wait=True)
+    assert all(r["status"] == "SCORING_FAILED" for r in results)
+    assert [r["error"] for r in results[:sc.breaker.fail_threshold]] == ["DEADLINE_EXCEEDED"] * sc.breaker.fail_threshold
+    assert all(r["error"] == "CIRCUIT_OPEN" for r in results[sc.breaker.fail_threshold:])  # mạch mở: không gọi nữa
+    assert len(calls) == sc.breaker.fail_threshold and elapsed < 1.0
+
+
+def test_scorer_client_scores_and_checks_model(monkeypatch):
+    from fraudlens.api import scorer_client
+    monkeypatch.setattr(scorer_client.ScorerClient, "_post",
+                        lambda self, f: {"score": 0.9, "score_raw": 0.8, "model_version": "v1"})
+    sc = scorer_client.ScorerClient("http://scorer:8001")
+    assert sc.score({}, "v1") == {"status": "SCORED", "score": 0.9, "score_raw": 0.8, "model_version": "v1"}
+    assert sc.score({}, "v2")["error"] == "MODEL_MISMATCH:v1"

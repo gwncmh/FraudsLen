@@ -11,11 +11,13 @@
   python -m fraudlens.tools.admin list-models       # liệt kê tên model mà key này được dùng
   python -m fraudlens.tools.admin test-brief        # soạn thử brief cho hồ sơ MEDIUM/HIGH mới nhất (không ghi gì)
   python -m fraudlens.tools.admin regen-briefs      # soạn lại brief cho mọi hồ sơ MEDIUM/HIGH đang mở
+  python -m fraudlens.tools.admin rescore-unscored --by <Risk Lead> [--dry-run]
+                                                    # chấm lại giao dịch hợp lệ bị UNSCORED do lỗi dịch vụ (tools/rescore.py)
   python -m fraudlens.tools.admin check-parity [N]  # so feature online với offline trên N giao dịch gần nhất (mặc định 20000)
   python -m fraudlens.tools.admin product-metrics   # thời gian xử lý hồ sơ có/không có brief LLM, tỉ lệ brief hữu ích
   python -m fraudlens.tools.admin eval-briefs [N] [--export f.csv]   # chấm N brief gần nhất theo rubric "nhận định có căn cứ"
                                                     # (mục tiêu ≥ 90%); --export ghi CSV để NGƯỜI chấm cột human_grounded
-  python -m fraudlens.tools.admin eval-briefs --import f.csv         # tỉ lệ có căn cứ theo người chấm + độ khớp với rubric
+  python -m fraudlens.tools.admin eval-briefs --import f.csv [--rescore]  # tỉ lệ có căn cứ theo người chấm + độ khớp với rubric
   python -m fraudlens.tools.admin report --version <v> [--out reports/<v>] [--replay replay_report.json] [--db]
                                                     # gom số đo thành report.md + hình cho báo cáo (xem tools/report.py)
 """
@@ -132,6 +134,12 @@ def main():
             n = conn.execute("INSERT INTO brief_jobs (case_id) SELECT id FROM cases WHERE route IN ('HIGH','MEDIUM') "
                              "AND status NOT LIKE 'CLOSED%'").rowcount
         print(f"đã xếp {n} hồ sơ vào hàng đợi soạn lại brief")
+    elif cmd == "rescore-unscored":
+        from fraudlens.tools.rescore import rescore_unscored
+        if "--by" not in sys.argv[:-1]:
+            raise SystemExit("thiếu --by <tên đăng nhập Risk Lead>")
+        rep = rescore_unscored(sys.argv[sys.argv.index("--by") + 1], "--dry-run" in sys.argv)
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
     elif cmd == "check-parity":
         from fraudlens.tools.parity import compare, load_from_db
         limit = int(sys.argv[2]) if len(sys.argv) > 2 else 20000
@@ -150,7 +158,8 @@ def main():
     elif cmd == "eval-briefs":
         from fraudlens.worker.evaluate import evaluate_db, human_agreement
         if "--import" in sys.argv:  # file --export đã được người chấm điền cột human_grounded (không cần DB)
-            print(json.dumps(human_agreement(sys.argv[sys.argv.index("--import") + 1]), indent=2, ensure_ascii=False))
+            print(json.dumps(human_agreement(sys.argv[sys.argv.index("--import") + 1], rescore="--rescore" in sys.argv),
+                             indent=2, ensure_ascii=False))
             return
         limit = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 200
         export = sys.argv[sys.argv.index("--export") + 1] if "--export" in sys.argv else None

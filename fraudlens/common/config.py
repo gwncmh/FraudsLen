@@ -53,6 +53,9 @@ class Settings:
 
     # Làn nhanh
     scorer_timeout_s: float = field(default_factory=lambda: _float("SCORER_TIMEOUT_S", 0.15))
+    # Hạn chót cho CẢ lần gọi Scorer, gồm phân giải DNS (timeout của httpx không tính DNS: khi container scorer dừng,
+    # tra tên "scorer" trong mạng Docker treo ~8 s). Quá hạn -> SCORING_FAILED và tính một lần lỗi cho ngắt mạch.
+    scorer_deadline_s: float = field(default_factory=lambda: _float("SCORER_DEADLINE_S", 0.3))
     breaker_fail_threshold: int = field(default_factory=lambda: _int("BREAKER_FAIL_THRESHOLD", 5))
     breaker_open_s: float = field(default_factory=lambda: _float("BREAKER_OPEN_S", 10.0))
     history_window_days: int = field(default_factory=lambda: _int("HISTORY_WINDOW_DAYS", 30))
@@ -62,6 +65,8 @@ class Settings:
     # MAX_LATE_S không nên vượt 1 ngày: Redis chỉ giữ lịch sử 30 ngày + 1 ngày đệm tính từ giao dịch mới nhất của thẻ.
     max_future_s: int = field(default_factory=lambda: _int("MAX_FUTURE_S", 86400))
     max_late_s: int = field(default_factory=lambda: _int("MAX_LATE_S", 86400))
+    # Phiên bản dữ liệu ghi cho giao dịch khi nguồn không gửi header X-Data-Version (FR-08)
+    data_version: str = field(default_factory=lambda: _env("DATA_VERSION", "unspecified"))
 
     # Làn chậm
     # Mặc định: Qwen 2.5 7B chạy trên máy bằng Ollama (miễn phí) qua API tương thích OpenAI. LLM_API_KEY vẫn phải
@@ -76,7 +81,7 @@ class Settings:
     llm_retry_backoff_s: float = field(default_factory=lambda: _float("LLM_RETRY_BACKOFF_S", 5.0))
     llm_retry_max_wait_s: float = field(default_factory=lambda: _float("LLM_RETRY_MAX_WAIT_S", 30.0))
     llm_min_interval_s: float = field(default_factory=lambda: _float("LLM_MIN_INTERVAL_S", 0.0))
-    kb_version: str = field(default_factory=lambda: _env("KB_VERSION", "draft-0"))
+    kb_version: str = field(default_factory=lambda: _env("KB_VERSION", "draft-1"))
     worker_metrics_port: int = field(default_factory=lambda: _int("WORKER_METRICS_PORT", 9104))
     retrieval_k: int = field(default_factory=lambda: _int("RETRIEVAL_K", 5))
     worker_poll_s: float = field(default_factory=lambda: _float("WORKER_POLL_S", 1.0))

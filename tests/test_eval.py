@@ -290,6 +290,58 @@ def test_evaluate_briefs_grounded_rate():
     assert rep["error_counts"] == {"CLAIM_CONTRADICTS_DATA": 1}
 
 
+# Các ví dụ lấy từ hướng dẫn chấm tay "Chấm căn cứ Case Brief" và từ những dòng người chấm ghi 0 trong briefs_eval.csv
+RUBRIC_DATA = {"case_id": 1, "route": "HIGH", "score": 0.9991,
+               "fields": {"amt": 983.0, "category": "shopping_net", "hour": 23, "is_night": 1, "distance_km": 102.22,
+                          "n_txn_1h": 0, "n_txn_24h": 2, "n_txn_30d": 41, "amt_mean_30d": 88.61, "amt_ratio_30d": 11.09,
+                          "sum_amt_24h": 1401.34, "is_new_category_30d": 0, "is_new_merchant_30d": 1}}
+LOW_RATIO = {**RUBRIC_DATA, "fields": {**RUBRIC_DATA["fields"], "amt": 127.76, "amt_mean_30d": 69.73, "amt_ratio_30d": 1.83}}
+
+
+@pytest.mark.parametrize("text,evidence,kind,data,code", [
+    ("Số tiền gấp 11.09 lần trung bình 30 ngày của thẻ.", ["amt_ratio_30d"], "risk_signal", RUBRIC_DATA, None),
+    ("Khoảng cách 102 km giữa chủ thẻ và merchant, khá xa.", ["distance_km"], "risk_signal", RUBRIC_DATA, None),
+    ("Tổng số tiền giao dịch trong 24 giờ qua đạt 1401.34 với 2 giao dịch.", ["sum_amt_24h", "n_txn_24h"], "risk_signal",
+     RUBRIC_DATA, None),
+    ("Merchant chưa từng giao dịch trong 30 ngày qua.", ["is_new_merchant_30d"], "risk_signal", RUBRIC_DATA, None),
+    ("Số tiền 127.76 cao hơn mức trung bình 30 ngày 69.73.", ["amt", "amt_mean_30d"], "summary", LOW_RATIO, None),
+    ("Có 100 giao dịch trong 24 giờ.", ["n_txn_24h"], "risk_signal", RUBRIC_DATA, "NUMBER_NOT_IN_DATA"),
+    ("Nhiều giao dịch dồn dập trong thời gian ngắn.", ["n_txn_1h", "n_txn_24h"], "risk_signal", RUBRIC_DATA,
+     "CLAIM_CONTRADICTS_DATA:VELOCITY"),
+    ("Tổng số tiền giao dịch trong 24 giờ qua ở mức cao.", ["sum_amt_24h"], "risk_signal", RUBRIC_DATA,
+     "CLAIM_CONTRADICTS_DATA:LEVEL_UNDEFINED"),
+    ("Số tiền giao dịch cao hơn mức trung bình 30 ngày (amt_ratio_30d = 1.83).", ["amt_ratio_30d"], "risk_signal",
+     LOW_RATIO, "CLAIM_CONTRADICTS_DATA:ABOVE_AVG_SIGNAL"),
+    ("Số tiền giao dịch lớn hơn đáng kể so với mức trung bình 30 ngày.", ["amt_ratio_30d"], "summary", LOW_RATIO,
+     "CLAIM_CONTRADICTS_DATA:AMOUNT_SPIKE"),
+    ("Giao dịch tại merchant hoàn toàn mới đối với thẻ.", ["is_new_merchant_30d"], "risk_signal", RUBRIC_DATA,
+     "CLAIM_OVERSTATED"),
+])
+def test_rubric_follows_grading_guide(text, evidence, kind, data, code):
+    errs = guardrail.grade_claim(text, evidence, data, kind=kind)
+    if code is None:
+        assert errs == []
+    else:
+        assert any(e.startswith(code) for e in errs), errs
+
+
+def test_human_agreement_rescore_uses_current_rubric(tmp_path):
+    """--rescore: chấm lại từ cột text / evidence / data, bỏ qua cột auto_grounded cũ trong file."""
+    from fraudlens.worker.evaluate import EXPORT_COLUMNS, data_text, human_agreement
+    d = data_text({**LOW_RATIO, "score_status": "SCORED"})
+    rows = [[1, 1, "llm", "risk_signal", "Tổng số tiền giao dịch trong 24 giờ qua ở mức cao.", "sum_amt_24h", d, "0", "", "1", ""],
+            [1, 1, "llm", "summary", "Số tiền 127.76, gấp 1.83 lần trung bình.", "amt;amt_ratio_30d", d, "1", "", "1", ""]]
+    p = tmp_path / "r.csv"
+    with open(p, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(EXPORT_COLUMNS)
+        w.writerows(rows)
+    assert human_agreement(str(p))["confusion"]["auto_ok_human_bad"] == 1
+    rep = human_agreement(str(p), rescore=True)
+    assert rep["agreement"] == 0.5 and rep["confusion"]["auto_bad_human_bad"] == 1
+    assert [x["auto_errors"] for x in rep["disagreements"]] == [["CLAIM_CONTRADICTS_DATA:AMOUNT_SPIKE"]]
+
+
 def test_retrieval_pulls_matching_playbook_section():
     rep = retrieval_eval(Retriever(settings.playbook_path), settings.retrieval_k)
     assert rep["hit_rate"] == 1.0, {k: v for k, v in rep["cases"].items() if not v["hit"]}
