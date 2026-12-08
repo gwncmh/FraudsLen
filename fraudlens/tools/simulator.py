@@ -272,11 +272,11 @@ def replay(opts: dict, progress=None, should_stop=None, progress_every_s: float 
         send_due_labels(float("inf"))  # đã phát hết file: không còn lần chạy sau để gửi phần nhãn chưa tới hạn
     for sh in shards:
         sh.shutdown(wait=True)
+    dur = time.perf_counter() - t_start  # chỉ tính giao dịch: thông lượng không gồm thời gian gửi nốt nhãn ở dưới
     # Chờ gửi xong cả khi bấm Dừng: nhãn đã tới hạn thuộc về lần chạy này, lần sau coi như chúng đã được gửi.
     # Nhãn gửi lỗi ("failed") không tự gửi lại – sửa nguyên nhân rồi chạy một lần với --label-backfill.
     label_pool.shutdown(wait=True)
     client.close()
-    dur = time.perf_counter() - t_start
     if progress:
         progress(snapshot(n_sent))
     rep = build_report(stats, n_sent, dur, a | {"key": "***"})

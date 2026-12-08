@@ -722,6 +722,32 @@ def test_rescore_updates_case_and_keeps_human_in_the_loop(monkeypatch, score, ex
     assert any(q.startswith("INSERT INTO brief_jobs") for q, _ in sql) == (expected != "LOW")
 
 
+def test_rescore_button_is_risk_lead_only_and_reports_scorer_failure(client, monkeypatch):
+    from fraudlens.api import ops
+    from fraudlens.tools import rescore
+    started = {}
+
+    def fake_start(kind, params, user, fn):
+        started.update(kind=kind, user=user.name, fn=fn)
+        return {"id": 1, "kind": kind, "status": "RUNNING"}
+
+    monkeypatch.setattr(ops, "start_job", fake_start)
+    assert client.post("/v1/ops/rescore-unscored").status_code == 401
+    assert client.post("/v1/ops/rescore-unscored", headers=bearer("tok-analyst")).status_code == 403
+    assert client.get("/v1/ops/rescore-unscored", headers=bearer("tok-analyst")).status_code == 403
+    assert not started
+    r = client.post("/v1/ops/rescore-unscored", headers=bearer("tok-lead"))
+    assert r.status_code == 200 and started["kind"] == "rescore_unscored"
+
+    def down(by, **kw):
+        assert by == started["user"]  # hồ sơ đóng đứng tên người bấm
+        raise SystemExit("Scorer lỗi")
+
+    monkeypatch.setattr(rescore, "rescore_unscored", down)
+    with pytest.raises(RuntimeError, match="Scorer lỗi"):  # SystemExit sẽ làm job nền báo DONE nhầm
+        started["fn"](SimpleNamespace(report=None, should_stop=None), {})
+
+
 # ---------------------------------------------------------------- Scorer treo (vd. DNS khi container dừng): vẫn trả lời nhanh
 def test_fail01_scorer_hang_is_cut_by_deadline_and_opens_breaker(monkeypatch):
     import threading

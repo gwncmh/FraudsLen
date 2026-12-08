@@ -27,6 +27,7 @@ function jobLine(j) {
   if (j.kind === "check_parity") return r.mismatched_rows ? `LỆCH ${num(r.mismatched_rows)}/${num(r.compared)}` : `KHỚP (${num(r.compared)} GD)`;
   if (j.kind === "trace_all") return r.passed ? "T-INT-01 ĐẠT" : "T-INT-01 KHÔNG ĐẠT";
   if (j.kind === "simulator") return `${num(r.sent)} GD · p95 ${num(r.latency_client_ms?.p95, 0)} ms · T-FAIL-01 ${r.t_fail_01?.passed ? "ĐẠT" : "KHÔNG ĐẠT"}`;
+  if (j.kind === "rescore_unscored") return `chấm lại ${num(r.total)} GD · LOW ${num(r.routes?.LOW || 0)} · MEDIUM ${num(r.routes?.MEDIUM || 0)} · HIGH ${num(r.routes?.HIGH || 0)}`;
   if (j.kind === "eval_briefs") {
     const raw = r.llm_raw || {};
     return `${num(r.n_claims)} nhận định · có căn cứ ${pct(r.grounded_rate)}`

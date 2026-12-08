@@ -13,7 +13,7 @@ export const CASE_STATUS = {
 export const JOB_STATUS = { RUNNING: "Đang chạy", STOPPING: "Đang dừng", DONE: "Xong", FAILED: "Lỗi", STOPPED: "Đã dừng" };
 export const JOB_KINDS = {
   simulator: "Simulator", seed_history: "Nạp lịch sử", rebuild_redis: "Dựng lại Redis", check_parity: "Offline = online",
-  trace_all: "Truy vết toàn bộ", eval_briefs: "Chấm brief",
+  trace_all: "Truy vết toàn bộ", eval_briefs: "Chấm brief", rescore_unscored: "Chấm lại hồ sơ bị lỡ",
 };
 export const FEATURE_LABELS = {
   amt: "Số tiền", hour: "Giờ", distance_km: "Khoảng cách (km)", age: "Tuổi chủ thẻ", n_txn_1h: "Số GD 1 giờ",

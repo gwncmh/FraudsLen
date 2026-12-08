@@ -3,6 +3,8 @@
   python -m fraudlens.tools.admin rescore-unscored --by <tên Risk Lead> --dry-run   # chấm thử, không ghi gì
   python -m fraudlens.tools.admin rescore-unscored --by <tên Risk Lead>
 
+Trên web: nút "Chấm lại hồ sơ bị lỡ" ở trang Xử lý thủ công (Risk Lead).
+
 - Feature tính lại từ PostgreSQL đúng tại thời điểm giao dịch (cùng hàm compute() với làn nhanh), model và ngưỡng ACTIVE.
 - MEDIUM/HIGH: hồ sơ vẫn mở, đổi luồng và xếp hàng soạn brief mới.
 - LOW: hồ sơ chỉ tồn tại vì lỗi dịch vụ nên đóng thành CLOSED_RESCORED, đứng tên Risk Lead chạy lệnh (T-HUM-01). Trạng thái
@@ -80,7 +82,11 @@ def rescore_one(conn, http: httpx.Client, rc: dict, case_id: int, user: dict, dr
     return rt
 
 
-def rescore_unscored(by: str, dry_run: bool = False) -> dict:
+def pending_count(conn) -> int:
+    return conn.execute(f"SELECT count(*) AS n {FROM} WHERE {WHERE}").fetchone()["n"]
+
+
+def rescore_unscored(by: str, dry_run: bool = False, progress=None, should_stop=None) -> dict:
     rc = load_active_routing()
     with tx() as conn:
         user = conn.execute("SELECT username, role FROM app_users WHERE username = %s AND active", (by,)).fetchone()
@@ -91,12 +97,16 @@ def rescore_unscored(by: str, dry_run: bool = False) -> dict:
     routes: Counter = Counter()
     with httpx.Client(timeout=10.0) as http:
         for i, cid in enumerate(ids, 1):
+            if should_stop and should_stop():
+                break
             try:
                 with tx() as conn:
                     routes[rescore_one(conn, http, rc, cid, user, dry_run) or "SKIPPED"] += 1
             except httpx.HTTPError as e:
                 raise SystemExit(f"Scorer lỗi ({type(e).__name__}) ở hồ sơ {cid}, đã xong {i - 1:,}/{len(ids):,}. "
                                  "Kiểm tra `docker compose ps scorer` rồi chạy lại lệnh này") from None
+            if progress:
+                progress({"done": i, "total": len(ids), "routes": dict(routes)})
             if i % 200 == 0:
                 print(f"  {i:,}/{len(ids):,}  {dict(routes)}", flush=True)
     return {"total": len(ids), "dry_run": dry_run, "routes": dict(routes)}

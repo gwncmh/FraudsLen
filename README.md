@@ -425,7 +425,7 @@ python -m fraudlens.tools.chaos                 # cả 3 kịch bản; hoặc: p
 ```
 
 Giao dịch hợp lệ bị UNSCORED trong lúc dịch vụ lỗi (kể cả do các kiểm thử trên) chấm lại được bằng lệnh dưới. Ra LOW thì
-hồ sơ đóng thành `CLOSED_RESCORED`, đứng tên Risk Lead chạy lệnh; ra MEDIUM/HIGH thì hồ sơ vẫn mở và được soạn brief mới:
+hồ sơ đóng thành `CLOSED_RESCORED`, đứng tên Risk Lead chạy lệnh; ra MEDIUM/HIGH thì hồ sơ vẫn mở và được soạn brief mới. Trên web: nút **Chấm lại hồ sơ bị lỡ** ở trang Xử lý thủ công (Risk Lead):
 
 ```powershell
 python -m fraudlens.tools.admin rescore-unscored --by risklead --dry-run   # chấm thử, không ghi gì
@@ -519,5 +519,65 @@ API kiểm tra phiên bản model mà Scorer trả về phải khớp với cấ
 
 - Đăng nhập bằng tài khoản nội bộ lưu trong PostgreSQL; chưa nối SSO/LDAP của công ty (chỉ cần thay `fraudlens\api\auth.py`).
 - Một máy, PostgreSQL và Redis là điểm lỗi đơn (Giai đoạn 1). Giai đoạn 2 trong báo cáo thêm bản sao và máy riêng.
-- Playbook là bản nháp `draft-0`.
+- Playbook là bản nháp `draft-1`.
 - Chuỗi băm audit dùng một khóa chung (đủ cho Mức 1–2; Mức 3 chuyển sang chuỗi theo phân vùng).
+
+## 9. Tái lập kết quả
+
+Các lệnh dưới đây tạo lại số liệu trong báo cáo, từ một máy chưa có gì.
+
+**1. Lấy mã nguồn và dữ liệu**
+
+```powershell
+git clone https://github.com/gwncmh/FraudsLen.git
+cd FraudsLen
+```
+
+Đặt hai file CSV của Kaggle vào `data\` rồi làm bước 1 và 2 ở mục 4 (môi trường Python, file `.env`).
+Kiểm tra đúng bộ dữ liệu bằng `Get-FileHash data\*.csv`:
+
+| File | SHA-256 |
+| --- | --- |
+| `fraudTrain.csv` | `fd7139200dbfcbed0b6742bbe05a4f1abce532c4fef20918228a651647a3e75d` |
+| `fraudTest.csv` | `12d553ab19440c752d2531ee1af44bb64f12cc3d3839f1649f19e81c230545f0` |
+
+**2. Huấn luyện, duyệt và chạy test set**
+
+```powershell
+python -m fraudlens.ml.train                                              # toàn bộ dữ liệu, tham số mặc định
+python -m fraudlens.ml.approve --version <phiên bản> --by "Ten Risk Lead"
+python -m fraudlens.ml.final_test --version <phiên bản>                   # mỗi phiên bản chỉ chạy được một lần
+```
+
+**3. Đo độ trễ và thử lỗi dịch vụ** (cần Docker Desktop đang chạy)
+
+```powershell
+docker compose up -d --build
+python -m fraudlens.tools.seed_history --csv data/fraudTrain.csv --days 30
+python -m fraudlens.tools.simulator --limit 5000 --tps 20                 # ghi replay_report.json
+python -m fraudlens.tools.chaos                                           # ghi chaos_report.json
+```
+
+**4. Kiểm thử, chất lượng brief và báo cáo**
+
+```powershell
+pytest -q
+python -m fraudlens.tools.admin eval-briefs --import briefs_eval.csv      # tính lại từ file người đã chấm
+python -m fraudlens.tools.admin report --version <phiên bản> --replay replay_report.json --db
+```
+
+Lệnh cuối ghi bảng số liệu và biểu đồ vào `reports\<phiên bản>\`.
+
+**Kết quả nhóm đã đo** (model `xgb-fs-v1-20261113141541-923b3273`):
+
+| Chỉ số | Kết quả | Lấy từ |
+| --- | --- | --- |
+| Recall@1% trên test | 98,6% (luật 46,5%; Logistic Regression 79,9%; Decision Tree 84,6%) | `final_test` |
+| PR-AUC trên test | 0,970 | `final_test` |
+| Độ trễ p95 phía server, 20 giao dịch/giây | 69 ms | `simulator` |
+| Thông lượng khi đặt tải 200 giao dịch/giây | trung vị 3 lần đo: 172 giao dịch/giây (159–199), p95 159 ms (81–199); `API_WORKERS=4`, tạm dừng `worker`; `load_report.json` lưu lần đo cuối | `chaos load --load-threads 32` |
+| Nhận định trong brief có căn cứ, người chấm | 457/459 (99,6%), brief của Gemini 3.5 Flash-Lite | `eval-briefs` |
+| Kiểm thử tự động | 248 đạt, 2 bỏ qua | `pytest` |
+
+Seed đã cố định (42 khi huấn luyện, 7 ở simulator). Kết quả model có thể lệch nhẹ nếu khác phiên bản thư viện hoặc
+số luồng CPU; nhóm dùng XGBoost 3.1.3, scikit-learn 1.9.1 và pandas 3.1. Độ trễ và thông lượng phụ thuộc vào máy.

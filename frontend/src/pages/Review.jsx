@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowUpRight, BadgeCheck, BrainCircuit, ChevronDown, CircleHelp, ClipboardCheck, CreditCard, FileClock, FileWarning, Gauge, History, Inbox,
-  Loader2, MessageSquarePlus, RefreshCw, Search, ShieldX, ThumbsDown, ThumbsUp, TriangleAlert,
+  Loader2, MessageSquarePlus, RefreshCw, RotateCcw, Search, ShieldX, ThumbsDown, ThumbsUp, TriangleAlert,
 } from "lucide-react";
 import { api } from "@/api";
 import { Badge } from "@/components/ui/badge";
@@ -286,6 +286,53 @@ function CaseDetail({ id, user, onChanged, onNext }) {
   );
 }
 
+// Risk Lead: chấm bù các giao dịch hợp lệ bị UNSCORED lúc Scorer/Redis lỗi (job nền, cùng hàm với lệnh admin rescore-unscored)
+function RescoreUnscored({ onDone }) {
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(null);
+  const [job, setJob] = useState(null);
+  const toast = useToast();
+  const running = job && ["RUNNING", "STOPPING"].includes(job.status);
+  const r = job?.result?.routes || {};
+
+  const show = (v) => {
+    setOpen(v);
+    if (v && !running) { setJob(null); setCount(null); api.rescoreCount().then((d) => setCount(d.count)).catch((e) => { toast(e.message, "error"); setOpen(false); }); }
+  };
+  const run = () => api.rescoreUnscored().then(setJob).catch((e) => toast(e.message, "error"));
+  useEffect(() => {
+    if (!running) return undefined;
+    const t = setInterval(() => api.job(job.id).then((j) => {
+      setJob(j);
+      if (!["RUNNING", "STOPPING"].includes(j.status)) onDone();
+    }).catch(() => {}), 1000);
+    return () => clearInterval(t);
+  }, [running, job?.id]);
+
+  return (
+    <Sheet open={open} onOpenChange={show}>
+      <Button variant="outline" size="sm" onClick={() => show(true)}><RotateCcw />Chấm lại hồ sơ bị lỡ</Button>
+      <SheetContent side="center">
+        <SheetHeader>
+          <SheetTitle>Chấm lại hồ sơ bị lỡ</SheetTitle>
+          <SheetDescription>Chấm điểm các giao dịch hợp lệ chưa có điểm vì dịch vụ bị lỗi. Điểm thấp thì hồ sơ được đóng, đứng tên bạn. Điểm MEDIUM hoặc HIGH thì hồ sơ vẫn mở để chuyên viên xử lý.</SheetDescription>
+        </SheetHeader>
+        {running ? <Alert icon={Loader2} title={`Đang chấm lại ${num(job.progress?.done || 0)}/${num(job.progress?.total ?? count)} giao dịch…`} />
+          : job?.status === "FAILED" ? <Alert variant="error" title="Chưa chấm lại được">{job.error}</Alert>
+          : job ? <Alert icon={BadgeCheck} title={`Đã chấm lại ${num(job.progress?.done || 0)} giao dịch`}>LOW (đã đóng): {num(r.LOW || 0)} · MEDIUM: {num(r.MEDIUM || 0)} · HIGH: {num(r.HIGH || 0)}</Alert>
+          : count == null ? <Skeleton className="h-16" />
+          : count === 0 ? <Alert title="Không có giao dịch nào cần chấm lại" />
+          : (
+            <div className="flex items-center justify-between gap-2 rounded-lg border p-3 text-sm">
+              <p><b className="tabular">{num(count)}</b> giao dịch đang chờ chấm lại</p>
+              <Button onClick={run}><RotateCcw />Chấm lại</Button>
+            </div>
+          )}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
 // Risk Lead: đóng một lần mọi hồ sơ đang mở của payload lỗi (vd. lỗi do simulator tiêm vào) thành CLOSED_INVALID
 function BulkCloseInvalid({ onDone }) {
   const [open, setOpen] = useState(false);
@@ -359,6 +406,7 @@ export default function Review({ user, caseId }) {
   return (
     <>
       <PageHeader title="Xử lý thủ công" description="Review hồ sơ theo thứ tự HIGH → MEDIUM → UNSCORED, trong mỗi mức theo điểm rồi số tiền.">
+        {can(user, "risk_lead") && <RescoreUnscored onDone={reload} />}
         {can(user, "risk_lead") && <BulkCloseInvalid onDone={reload} />}
         <Button variant="outline" size="sm" onClick={reload}><RefreshCw />Làm mới</Button>
       </PageHeader>

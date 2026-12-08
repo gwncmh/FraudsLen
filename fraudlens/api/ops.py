@@ -407,6 +407,29 @@ def op_eval_briefs(p: NParams, user: User = Depends(current_user)):
     return start_job("eval_briefs", {"n": min(p.n, 2000)}, user, run)
 
 
+@router.get("/ops/rescore-unscored")
+def op_rescore_count(user: User = Depends(current_user)):
+    """Số giao dịch hợp lệ chưa có điểm vì lỗi dịch vụ, đang chờ chấm lại."""
+    require_role(user, "risk_lead")
+    from fraudlens.tools.rescore import pending_count
+    with tx() as conn:
+        return {"count": pending_count(conn)}
+
+
+@router.post("/ops/rescore-unscored")
+def op_rescore(user: User = Depends(current_user)):
+    require_role(user, "risk_lead")  # hồ sơ ra LOW được đóng đứng tên người bấm (T-HUM-01)
+
+    def run(ctx: JobContext, prm: dict) -> dict:
+        from fraudlens.tools.rescore import rescore_unscored
+        try:
+            return rescore_unscored(user.name, progress=ctx.report, should_stop=ctx.should_stop)
+        except SystemExit as e:  # lỗi dành cho dòng lệnh; job nền cần Exception thường để ghi thành FAILED
+            raise RuntimeError(str(e)) from e
+
+    return start_job("rescore_unscored", {}, user, run)
+
+
 # ------------------------------------------------------------------ thao tác nhanh (trả kết quả ngay)
 @router.post("/ops/regen-briefs")
 def op_regen_briefs(user: User = Depends(current_user)):
