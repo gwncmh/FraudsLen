@@ -84,6 +84,26 @@ services:
       postgres: {condition: service_healthy}
     mem_limit: 384m
 
+  # Sao lưu PostgreSQL: pg_dump ngay khi khởi động rồi mỗi giờ, giữ 24 bản trong ./backups (trên máy, ngoài volume
+  # pgdata – mất volume vẫn còn bản sao lưu). Khôi phục: xem db/backup.sh.
+  backup:
+    image: postgres:16-alpine
+    entrypoint: ["sh", "/scripts/backup.sh", "loop"]
+    environment:
+      PGHOST: postgres
+      PGUSER: fraudlens
+      PGPASSWORD: fraudlens
+      PGDATABASE: fraudlens
+      BACKUP_INTERVAL_S: ${BACKUP_INTERVAL_S:-3600}
+      BACKUP_KEEP: ${BACKUP_KEEP:-24}
+    volumes:
+      - ./backups:/backups
+      - ./db/backup.sh:/scripts/backup.sh:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    mem_limit: 256m
+    restart: unless-stopped
+
   frontend:
     build: ./frontend
     ports: ["3000:80"]
